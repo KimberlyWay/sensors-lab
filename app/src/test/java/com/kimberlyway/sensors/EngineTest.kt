@@ -44,6 +44,32 @@ class EngineTest {
     }
 
     @Test
+    fun squatDepthWithoutPauses() {
+        val f = Feed(Engine(ex(1)))
+        f.still(2000)
+        // 8 приседаний подряд глубиной 0.4 м по 2 с: x = -h/2 (1 - cos 2πt/T)
+        f.run(16_000) { s -> Triple(0.0, 9.81 - 0.2 * PI * PI * cos(PI * s), 0.0) }
+        f.still(1000)
+        assertEquals(8, f.engine.count)
+        assertEquals(40.0, f.engine.metrics()["Глубина, см"]!!, 6.0)
+    }
+
+    @Test
+    fun squatDepthWithPauses() {
+        val f = Feed(Engine(ex(1)))
+        f.still(2000)
+        // вниз 0.4 м за 1 с, пауза, вверх за 1 с, пауза
+        val a = 2 * PI * 0.4
+        repeat(5) {
+            f.run(1000) { s -> Triple(0.0, 9.81 - a * sin(2 * PI * s), 0.0) }
+            f.still(700)
+            f.run(1000) { s -> Triple(0.0, 9.81 + a * sin(2 * PI * s), 0.0) }
+            f.still(700)
+        }
+        assertEquals(40.0, f.engine.metrics()["Глубина, см"]!!, 6.0)
+    }
+
+    @Test
     fun ignoresNoise() {
         val f = Feed(Engine(ex(1)))
         f.still(2000)

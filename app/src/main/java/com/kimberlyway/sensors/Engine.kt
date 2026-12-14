@@ -23,6 +23,15 @@ class Engine(private val ex: Exercise, private val sensitivity: Double = 1.0) {
     private var maxJumpCm = 0.0
     private var maxDepthCm = 0.0
 
+    // глубина приседа: от покоя до покоя и между нижними точками соседних повторений
+    private val restDepths = ArrayList<Double>()
+    private val repDepths = ArrayList<Double>()
+    private val winT = ArrayList<Long>()
+    private val winA = ArrayList<Double>()
+    private var seekPeak = false
+    private var peakT = 0L
+    private var peak = 0.0
+
     // чем выше чувствительность, тем ниже порог
     private val threshold = ex.threshold / sensitivity
 
@@ -73,7 +82,7 @@ class Engine(private val ex: Exercise, private val sensitivity: Double = 1.0) {
         when (ex.mode) {
             Mode.BOUNCE -> {
                 bounce(t)
-                if (ex.withDepth) maxDepthCm = max(maxDepthCm, motion.add(t, v) * 100)
+                if (ex.withDepth) depth(t, v)
             }
             Mode.TILT -> tilt(t)
             Mode.JUMP -> jump(t, norm)
@@ -133,6 +142,45 @@ class Engine(private val ex: Exercise, private val sensitivity: Double = 1.0) {
             armed = false
             addRep(t)
         }
+    }
+
+    private fun depth(t: Long, v: Double) {
+        val rest = motion.add(t, v) * 100
+        if (rest >= MIN_DEPTH_CM) restDepths.add(rest)
+        winT.add(t)
+        winA.add(v)
+        if (lastRepT == t) {
+            seekPeak = true
+            peakT = t
+            peak = smooth
+        }
+        if (seekPeak) {
+            if (smooth > peak) {
+                peak = smooth
+                peakT = t
+            }
+            if (smooth < 0) {
+                // пик ускорения - нижняя точка, скорость там равна нулю (фильтр отстаёт на 80 мс)
+                seekPeak = false
+                val n = winT.indexOfLast { it <= peakT - 80 } + 1
+                if (n > 2) {
+                    val d = MotionIntegrator.displacement(winT.subList(0, n), winA.subList(0, n)) * 100
+                    if (d in MIN_DEPTH_CM..250.0) repDepths.add(d)
+                    winT.subList(0, n - 1).clear()
+                    winA.subList(0, n - 1).clear()
+                }
+            }
+        }
+        if (winT.size > 1500) {
+            winT.removeAt(0)
+            winA.removeAt(0)
+        }
+    }
+
+    /** Медиана по тому способу, который сработал для большинства повторений. */
+    private fun depthCm(): Double {
+        val list = if (restDepths.isNotEmpty() && restDepths.size * 2 >= count) restDepths else repDepths
+        return if (list.isEmpty()) 0.0 else list.sorted()[list.size / 2]
     }
 
     private fun tilt(t: Long) {
@@ -208,7 +256,7 @@ class Engine(private val ex: Exercise, private val sensitivity: Double = 1.0) {
         when (ex.mode) {
             Mode.BOUNCE -> {
                 m["Повторения"] = count.toDouble()
-                if (ex.withDepth) m["Глубина, см"] = maxDepthCm
+                if (ex.withDepth) m["Глубина, см"] = depthCm()
                 if (ex.withTempo) m["Темп, в мин"] =
                     if (durationSec > 0) count * 60 / durationSec else 0.0
             }
@@ -238,6 +286,7 @@ class Engine(private val ex: Exercise, private val sensitivity: Double = 1.0) {
 
     companion object {
         const val CALIBRATION_MS = 1500L
+        const val MIN_DEPTH_CM = 8.0
         const val RUN_M = 30.0
         const val STRIDE_M = 1.2
 
@@ -270,29 +319,31 @@ class MotionIntegrator {
         val stopped = quietSince >= 0 && t - quietSince >= 350
         val tooLong = t - times.first() > 8000
         if (!stopped && !tooLong) return 0.0
-        val result = if (tooLong) 0.0 else displacement()
+        val result = if (tooLong) 0.0 else displacement(times, acc)
         times.clear()
         acc.clear()
         quietSince = -1
         return if (result <= 2.5) result else 0.0
     }
 
-    private fun displacement(): Double {
-        val v = DoubleArray(times.size)
-        for (i in 1 until times.size) {
-            v[i] = v[i - 1] + (acc[i] + acc[i - 1]) / 2 * (times[i] - times[i - 1]) / 1000.0
+    companion object {
+        fun displacement(times: List<Long>, acc: List<Double>): Double {
+            val v = DoubleArray(times.size)
+            for (i in 1 until times.size) {
+                v[i] = v[i - 1] + (acc[i] + acc[i - 1]) / 2 * (times[i] - times[i - 1]) / 1000.0
+            }
+            val total = (times.last() - times.first()).toDouble()
+            if (total <= 0) return 0.0
+            var x = 0.0
+            var best = 0.0
+            var prev = 0.0
+            for (i in 1 until times.size) {
+                val fixed = v[i] - v.last() * (times[i] - times.first()) / total
+                x += (fixed + prev) / 2 * (times[i] - times[i - 1]) / 1000.0
+                prev = fixed
+                best = max(best, abs(x))
+            }
+            return best
         }
-        val total = (times.last() - times.first()).toDouble()
-        if (total <= 0) return 0.0
-        var x = 0.0
-        var best = 0.0
-        var prev = 0.0
-        for (i in 1 until times.size) {
-            val fixed = v[i] - v.last() * (times[i] - times.first()) / total
-            x += (fixed + prev) / 2 * (times[i] - times[i - 1]) / 1000.0
-            prev = fixed
-            best = max(best, abs(x))
-        }
-        return best
     }
 }

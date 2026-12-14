@@ -135,9 +135,17 @@ class ExerciseActivity : Activity() {
         val records = store.all().filter { it.exercise == ex.id }.sortedByDescending { it.time }
         if (records.isEmpty()) history.addView(text("Пока пусто", 15f))
         val date = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-        for (r in records) {
+        for ((index, r) in records.withIndex()) {
             val mark = if (r.edited) " (исправлено)" else ""
-            val item = text(date.format(Date(r.time)) + mark + "\n" + format(r.values), 16f)
+            var row = date.format(Date(r.time)) + mark + "\n" + format(r.values)
+            // вариант 14: прогресс относительно прошлого раза
+            val angle = r.values["Макс. угол, °"]
+            val previous = records.getOrNull(index + 1)?.values?.get("Макс. угол, °")
+            if (ex.id == 14 && angle != null && previous != null) {
+                val diff = angle - previous
+                row += "\nПрогресс: " + (if (diff > 0) "+" else "") + number(diff) + "° к прошлому разу"
+            }
+            val item = text(row, 16f)
             item.setOnClickListener { edit(r) }
             history.addView(item)
         }
